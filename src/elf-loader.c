@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <fcntl.h>
+#include <elf.h>
+#include <string.h>
 
 void *map_elf(const char *filename)
 {
@@ -44,7 +46,26 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * Validate ELF magic bytes - "Not a valid ELF file" + exit code 3 if invalid.
 	 * Validate ELF class is 64-bit (ELFCLASS64) - "Not a 64-bit ELF" + exit code 4 if invalid.
 	 */
+	int ok = 1;
 
+	if (((char *)elf_contents)[0] != 0177)
+		ok = 0;
+	if (((char *)elf_contents)[1] != 'E')
+		ok = 0;
+	if (((char *)elf_contents)[2] != 'L')
+		ok = 0;
+	if (((char *)elf_contents)[3] != 'F')
+		ok = 0;
+
+	if (!ok) {
+		fprintf(stderr, "Not a valid ELF file\n");
+		exit(3);
+	}
+
+	if (((char *)elf_contents)[4] != ELFCLASS64) {
+		fprintf(stderr, "Not a 64-bit ELF\n");
+		exit(4);
+	}
 	/**
 	 * TODO: Load PT_LOAD segments
 	 * For minimal syscall-only binaries.
