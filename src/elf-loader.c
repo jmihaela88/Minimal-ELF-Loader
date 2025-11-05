@@ -72,6 +72,28 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * For each PT_LOAD segment:
 	 * - Map the segments in memory. Permissions can be RWX for now.
 	 */
+	Elf64_Ehdr *header = (Elf64_Ehdr *)elf_contents;
+	Elf64_Phdr *table = (Elf64_Phdr *)((char *)elf_contents + header->e_phoff);
+
+	int fd = open(filename, O_RDONLY);
+
+	if (fd < 0) {
+		perror("open");
+		exit(1);
+	}
+
+	for (int i = 0; i < header->e_phnum; i++) {
+		size_t unaligned = table[i].p_vaddr % 4096;
+
+		if (table[i].p_type == PT_LOAD) {
+			uintptr_t addr = table[i].p_vaddr - unaligned;
+			size_t size = table[i].p_memsz + unaligned;
+
+			void *ptr_aligned = mmap((void *)addr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, table[i].p_offset - unaligned);
+
+			memcpy(ptr_aligned + unaligned, elf_contents + table[i].p_offset, table[i].p_filesz);
+		}
+	}
 
 	/**
 	 * TODO: Load Memory Regions with Correct Permissions
@@ -97,7 +119,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 */
 
 	// TODO: Set the entry point and the stack pointer
-	void (*entry)() = NULL;
+	void (*entry)() = (void (*)())header->e_entry;
 
 	// Transfer control
 	__asm__ __volatile__(
