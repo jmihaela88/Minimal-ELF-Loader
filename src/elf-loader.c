@@ -102,6 +102,21 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 *	- Use mprotect() or map with the correct permissions directly using mmap().
 	 */
 
+	for (int i = 0; i < header->e_phnum; i++) {
+		int protection_flags = 0;
+
+		if(table[i].p_type == PT_LOAD) {
+			if (table[i].p_flags & PF_R)
+				protection_flags = protection_flags + 1;
+			if (table[i].p_flags & PF_W)
+				protection_flags = protection_flags + 2;
+			if (table[i].p_flags & PF_X)
+				protection_flags = protection_flags + 4;
+
+			mprotect(table[i].p_vaddr, table[i].p_memsz, protection_flags);
+		}
+	}
+
 	/**
 	 * TODO: Support Static Non-PIE Binaries with libc
 	 * Must set up a valid process stack, including:
