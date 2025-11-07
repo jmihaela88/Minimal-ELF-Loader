@@ -10,6 +10,8 @@
 #include <fcntl.h>
 #include <elf.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/random.h>
 
 void *map_elf(const char *filename)
 {
@@ -92,6 +94,9 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 			void *ptr_aligned = mmap((void *)addr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, table[i].p_offset - unaligned);
 
 			memcpy(ptr_aligned + unaligned, elf_contents + table[i].p_offset, table[i].p_filesz);
+
+			if (table[i].p_memsz > table[i].p_filesz)
+				memset(ptr_aligned + unaligned + table[i].p_filesz, 0, table[i].p_memsz - table[i].p_filesz);
 		}
 	}
 
@@ -105,17 +110,22 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	for (int i = 0; i < header->e_phnum; i++) {
 		int protection_flags = 0;
 
-		if(table[i].p_type == PT_LOAD) {
+		if (table[i].p_type == PT_LOAD) {
 			if (table[i].p_flags & PF_R)
-				protection_flags = protection_flags + 1;
+				protection_flags = protection_flags + PROT_READ;
 			if (table[i].p_flags & PF_W)
-				protection_flags = protection_flags + 2;
+				protection_flags = protection_flags + PROT_WRITE;
 			if (table[i].p_flags & PF_X)
-				protection_flags = protection_flags + 4;
+				protection_flags = protection_flags + PROT_EXEC;
 
-			mprotect(table[i].p_vaddr, table[i].p_memsz, protection_flags);
+			size_t unaligned = table[i].p_vaddr % 4096;
+			uintptr_t addr = table[i].p_vaddr - unaligned;
+			size_t size = table[i].p_memsz + unaligned;
+
+			mprotect((void *)addr, size, protection_flags);
 		}
 	}
+	close(fd);
 
 	/**
 	 * TODO: Support Static Non-PIE Binaries with libc
@@ -124,7 +134,134 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 *	- auxv vector (with entries like AT_PHDR, AT_PHENT, AT_PHNUM, etc.)
 	 * Note: Beware of the AT_RANDOM, AT_PHDR entries, the application will crash if you do not set them up properly.
 	 */
-	void *sp = NULL;
+	long phdr_value = 0;
+
+	for (int i = 0; i < header->e_phnum; ++i) {
+		if (table[i].p_type == PT_LOAD) {
+			phdr_value = table[i].p_vaddr + (header->e_phoff - table[i].p_offset);
+			break;
+		}
+	}
+	if (phdr_value == 0)
+		phdr_value = header->e_phoff;
+
+	struct rlimit limit;
+
+	getrlimit(RLIMIT_STACK, &limit);
+	void *sp = mmap(NULL, limit.rlim_cur, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	char *stack = (char *)sp + limit.rlim_cur;
+	char *addresses[argc];
+	int cnt = 0;
+
+	while (envp[cnt] != NULL)
+		cnt++;
+
+	int i = 0;
+	char *envp_addr[cnt];
+
+	while (i < cnt) {
+		char *cp = envp[cnt - i - 1];
+		int len = strlen(envp[cnt - i - 1]);
+
+		len++;
+		stack = stack - len;
+
+		for (int j = 0; j < len; j++)
+			stack[j] = cp[j];
+		envp_addr[cnt - i - 1] = stack;
+
+		i++;
+	}
+	i = 0;
+
+	while (i < argc) {
+		int len = 0;
+		char *cp = argv[argc - i - 1];
+
+		while (*cp != '\0') {
+			len++;
+			cp++;
+		}
+		len++;
+
+		stack = stack - len;
+		char *string = argv[argc - i - 1];
+
+		for (int j = 0; j < len; j++)
+			stack[j] = string[j];
+		addresses[argc - i - 1] = stack;
+
+		i++;
+	}
+	const char *platform = "x86_64";
+
+	stack = stack - strlen(platform) - 1;
+
+	char *platform_addr = stack;
+	unsigned char random[16];
+
+	getrandom(random, 16, 0);
+	stack = stack - 16;
+
+	for (int j = 0; j < 16; j++)
+		stack[j] = random[j];
+
+	char *random_addr = stack;
+
+	unsigned long addr = (unsigned long)stack;
+
+	addr = addr - addr % 16;
+	stack = (char *)addr;
+
+	stack = stack - 8; *(long *)stack = 0L;
+	stack = stack - 8; *(long *)stack = (long)AT_NULL;
+	stack = stack - 8; *(long *)stack = (long)platform_addr;
+	stack = stack - 8; *(long *)stack = (long)AT_PLATFORM;
+	stack = stack - 8; *(long *)stack = (long)addresses[0];
+	stack = stack - 8; *(long *)stack = (long)AT_EXECFN;
+	stack = stack - 8; *(long *)stack = (long)random_addr;
+	stack = stack - 8; *(long *)stack = (long)AT_RANDOM;
+	stack = stack - 8; *(long *)stack = (long)getegid();
+	stack = stack - 8; *(long *)stack = (long)AT_EGID;
+	stack = stack - 8; *(long *)stack = (long)getgid();
+	stack = stack - 8; *(long *)stack = (long)AT_GID;
+	stack = stack - 8; *(long *)stack = (long)geteuid();
+	stack = stack - 8; *(long *)stack = (long)AT_EUID;
+	stack = stack - 8; *(long *)stack = (long)getuid();
+	stack = stack - 8; *(long *)stack = (long)AT_UID;
+	stack = stack - 8; *(long *)stack = (long)header->e_entry;
+	stack = stack - 8; *(long *)stack = (long)AT_ENTRY;
+	stack = stack - 8; *(long *)stack = 0L;
+	stack = stack - 8; *(long *)stack = (long)AT_BASE;
+	stack = stack - 8; *(long *)stack = (long)header->e_phnum;
+	stack = stack - 8; *(long *)stack = (long)AT_PHNUM;
+	stack = stack - 8; *(long *)stack = (long)header->e_phentsize;
+	stack = stack - 8; *(long *)stack = (long)AT_PHENT;
+	stack = stack - 8; *(long *)stack = (long)phdr_value;
+	stack = stack - 8; *(long *)stack = (long)AT_PHDR;
+	stack = stack - 8; *(long *)stack = 4096L;
+	stack = stack - 8; *(long *)stack = (long)AT_PAGESZ;
+
+	stack = stack - 8;
+	*(long *)stack = (long)NULL;
+
+	for (i = 0; i < cnt; i++) {
+		stack = stack - 8;
+		*(long *)stack = (long)envp_addr[cnt - i - 1];
+	}
+
+	stack = stack - 8;
+	*(long *)stack = (long)NULL;
+
+	i = 0;
+	while (i < argc) {
+		stack = stack - 8;
+		*(long *)stack = (long)addresses[argc - i - 1];
+		i++;
+	}
+	stack = stack - 8;
+	*(long *)stack = (long)argc;
 
 	/**
 	 * TODO: Support Static PIE Executables
@@ -135,6 +272,8 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 
 	// TODO: Set the entry point and the stack pointer
 	void (*entry)() = (void (*)())header->e_entry;
+
+	sp = stack;
 
 	// Transfer control
 	__asm__ __volatile__(
