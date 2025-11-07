@@ -75,7 +75,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * - Map the segments in memory. Permissions can be RWX for now.
 	 */
 	Elf64_Ehdr *header = (Elf64_Ehdr *)elf_contents;
-	Elf64_Phdr *table = (Elf64_Phdr *)((char *)elf_contents + header->e_phoff);
+	Elf64_Phdr *table = (Elf64_Phdr *)((char *)elf_contents + 64);
 
 	int fd = open(filename, O_RDONLY);
 
@@ -134,16 +134,6 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 *	- auxv vector (with entries like AT_PHDR, AT_PHENT, AT_PHNUM, etc.)
 	 * Note: Beware of the AT_RANDOM, AT_PHDR entries, the application will crash if you do not set them up properly.
 	 */
-	long phdr_value = 0;
-
-	for (int i = 0; i < header->e_phnum; ++i) {
-		if (table[i].p_type == PT_LOAD) {
-			phdr_value = table[i].p_vaddr + (header->e_phoff - table[i].p_offset);
-			break;
-		}
-	}
-	if (phdr_value == 0)
-		phdr_value = header->e_phoff;
 
 	struct rlimit limit;
 
@@ -238,7 +228,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	stack = stack - 8; *(long *)stack = (long)AT_PHNUM;
 	stack = stack - 8; *(long *)stack = (long)header->e_phentsize;
 	stack = stack - 8; *(long *)stack = (long)AT_PHENT;
-	stack = stack - 8; *(long *)stack = (long)phdr_value;
+	stack = stack - 8; *(long *)stack = (long)table;
 	stack = stack - 8; *(long *)stack = (long)AT_PHDR;
 	stack = stack - 8; *(long *)stack = 4096L;
 	stack = stack - 8; *(long *)stack = (long)AT_PAGESZ;
