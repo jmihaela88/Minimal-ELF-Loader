@@ -75,7 +75,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * - Map the segments in memory. Permissions can be RWX for now.
 	 */
 	Elf64_Ehdr *header = (Elf64_Ehdr *)elf_contents;
-	Elf64_Phdr *table = (Elf64_Phdr *)((char *)elf_contents + 64);
+	Elf64_Phdr *table = (Elf64_Phdr *)((char *)elf_contents + header->e_phoff);
 
 	int fd = open(filename, O_RDONLY);
 
@@ -84,11 +84,22 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 		exit(1);
 	}
 
+	long load_base = 0;
+
+	if (header->e_type == ET_DYN) {
+		getrandom(&load_base, 8, 0);
+		load_base = (load_base & 0x7fffffffffff);
+		load_base = load_base | 0x0000550000000000;
+		size_t unaligned = load_base % 4096;
+
+		load_base = load_base - unaligned;
+	}
+
 	for (int i = 0; i < header->e_phnum; i++) {
-		size_t unaligned = table[i].p_vaddr % 4096;
+		size_t unaligned = (table[i].p_vaddr + load_base) % 4096;
 
 		if (table[i].p_type == PT_LOAD) {
-			uintptr_t addr = table[i].p_vaddr - unaligned;
+			uintptr_t addr = table[i].p_vaddr - unaligned + load_base;
 			size_t size = table[i].p_memsz + unaligned;
 
 			void *ptr_aligned = mmap((void *)addr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, table[i].p_offset - unaligned);
@@ -118,8 +129,8 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 			if (table[i].p_flags & PF_X)
 				protection_flags = protection_flags + PROT_EXEC;
 
-			size_t unaligned = table[i].p_vaddr % 4096;
-			uintptr_t addr = table[i].p_vaddr - unaligned;
+			size_t unaligned = (table[i].p_vaddr + load_base) % 4096;
+			uintptr_t addr = table[i].p_vaddr - unaligned + load_base;
 			size_t size = table[i].p_memsz + unaligned;
 
 			mprotect((void *)addr, size, protection_flags);
@@ -220,15 +231,22 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	stack = stack - 8; *(long *)stack = (long)AT_EUID;
 	stack = stack - 8; *(long *)stack = (long)getuid();
 	stack = stack - 8; *(long *)stack = (long)AT_UID;
-	stack = stack - 8; *(long *)stack = (long)header->e_entry;
+	stack = stack - 8; *(long *)stack = (long)header->e_entry + load_base;
 	stack = stack - 8; *(long *)stack = (long)AT_ENTRY;
-	stack = stack - 8; *(long *)stack = 0L;
+	stack = stack - 8; *(long *)stack = load_base;
 	stack = stack - 8; *(long *)stack = (long)AT_BASE;
 	stack = stack - 8; *(long *)stack = (long)header->e_phnum;
 	stack = stack - 8; *(long *)stack = (long)AT_PHNUM;
 	stack = stack - 8; *(long *)stack = (long)header->e_phentsize;
 	stack = stack - 8; *(long *)stack = (long)AT_PHENT;
-	stack = stack - 8; *(long *)stack = (long)table;
+
+	if (header->e_type == ET_DYN) {
+		stack = stack - 8;
+		*(long *)stack = (long)load_base + header->e_phoff;
+	} else {
+		stack = stack - 8;
+		*(long *)stack = (long)table;
+	}
 	stack = stack - 8; *(long *)stack = (long)AT_PHDR;
 	stack = stack - 8; *(long *)stack = 4096L;
 	stack = stack - 8; *(long *)stack = (long)AT_PAGESZ;
@@ -261,7 +279,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 */
 
 	// TODO: Set the entry point and the stack pointer
-	void (*entry)() = (void (*)())header->e_entry;
+	void (*entry)() = (void (*)())header->e_entry + load_base;
 
 	sp = stack;
 
